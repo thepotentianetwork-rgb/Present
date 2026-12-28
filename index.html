@@ -2529,9 +2529,38 @@ window.PRESENT_ACCOUNT=/*__PRESENT_BOOT__*/null;
 (function(){
   var A=window.PRESENT_ACCOUNT;
   if(!A || !A.user || !A.user.id) return;
+  if(A.guest){
+    window.PRESENT_GUEST=true;
+    var memoryStorage=function(initial){
+      var data=new Map(Object.entries(initial||{}));
+      return {
+        get length(){ return data.size; },
+        key:function(i){ var keys=Array.from(data.keys()); return i>=0 && i<keys.length ? keys[i] : null; },
+        getItem:function(k){ k=String(k); return data.has(k) ? data.get(k) : null; },
+        setItem:function(k,v){ data.set(String(k),String(v)); },
+        removeItem:function(k){ data.delete(String(k)); },
+        clear:function(){ data.clear(); }
+      };
+    };
+    var initial={};
+    Object.keys(A.prefs||{}).forEach(function(k){ initial['u:guest:'+k]=A.prefs[k]; });
+    window.PRESENT_GUEST_STORAGE=memoryStorage(initial);
+    try{ Object.defineProperty(window,'localStorage',{configurable:true,value:window.PRESENT_GUEST_STORAGE}); }catch(e){}
+    try{ Object.defineProperty(window,'sessionStorage',{configurable:true,value:memoryStorage()}); }catch(e){}
+    var nativeFetch=window.fetch.bind(window);
+    window.fetch=function(input,init){
+      var url=new URL(typeof input==='string' ? input : (input && input.url) || String(input),location.href);
+      var method=String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      if(url.hostname==='api.anthropic.com' || (url.origin===location.origin && url.pathname.indexOf('/api/')===0 && !(url.pathname==='/api/me' && method==='GET'))){
+        return Promise.resolve(new Response(JSON.stringify({error:'Sign in or create an account to use this feature.',code:'guest_restricted'}),
+          {status:403,headers:{'content-type':'application/json'}}));
+      }
+      return nativeFetch(input,init);
+    };
+  }
   var ns='u:'+A.user.id+':';
   window.PRESENT_NS=ns;
-  var ls=null; try{ ls=window.localStorage; }catch(e){}
+  var ls=null; try{ ls=A.guest ? window.PRESENT_GUEST_STORAGE : window.localStorage; }catch(e){}
   // Server copy wins on load: it's the account's record of these settings.
   if(ls){
     try{ Object.keys(A.prefs||{}).forEach(function(k){ ls.setItem(ns+k, A.prefs[k]); }); }catch(e){}
@@ -2579,7 +2608,7 @@ window.PresentSync=(function(){
         if(!timer) timer=setTimeout(function(){ flush(); }, 15000); });
   }
   function note(k,v){
-    if(!window.PRESENT_ACCOUNT || !syncs(k)) return;
+    if(window.PRESENT_GUEST || !window.PRESENT_ACCOUNT || !syncs(k)) return;
     var c=clean(k,v); if(c===undefined) return;
     if(!(k in inflight) && (last[k]===c || (last[k]===undefined && c===null))){ delete pending[k]; return; }
     pending[k]=c; clearTimeout(timer); timer=setTimeout(function(){ flush(); }, 700);
@@ -4070,6 +4099,7 @@ function buildTabs(){
 let navStack=[];
 function back(){ const prev=navStack.pop(); go(prev||'home', true); }
 function go(id, isBack){
+  if(window.PRESENT_GUEST && window.presentGuestGate && window.presentGuestGate(id)) return;
   // Ground opens the Sanctuary itself; there is no intermediate screen.
   if(id==='sanctuary'){ openSanctuary(); return; }
   if(!isBack && current && current!==id) navStack.push(current);
@@ -4131,12 +4161,12 @@ const store={
   _m:{},
   get(k){
     if(k in this._m) return this._m[k];
-    try{ return (typeof localStorage!=='undefined') ? localStorage.getItem((window.PRESENT_NS||'')+k) : null; }
+    try{ if(window.PRESENT_GUEST) return window.PRESENT_GUEST_STORAGE.getItem((window.PRESENT_NS||'')+k); return (typeof localStorage!=='undefined') ? localStorage.getItem((window.PRESENT_NS||'')+k) : null; }
     catch(e){ return null; }
   },
   set(k,v){
     this._m[k]=v;                                   // always works
-    try{ if(typeof localStorage!=='undefined') localStorage.setItem((window.PRESENT_NS||'')+k,v); }
+    try{ if(window.PRESENT_GUEST){ window.PRESENT_GUEST_STORAGE.setItem((window.PRESENT_NS||'')+k,v); return; } if(typeof localStorage!=='undefined') localStorage.setItem((window.PRESENT_NS||'')+k,v); }
     catch(e){ /* storage blocked in this context — session-only is fine */ }
     try{ if(window.PresentSync) window.PresentSync.note(k,v); }catch(e){}
   }
@@ -13914,6 +13944,7 @@ function importDeviceData(bring){
 /* ---------- account card, sign out, delete ---------- */
 function accountCardHTML(){
   if(!ACCOUNT) return '';
+  if(window.PRESENT_GUEST) return '<div class="card acctcard" style="margin-bottom:14px"><div class="who"><b>Exploring as a guest</b><small>Nothing from this visit is saved.</small></div><a class="btn line sm" href="/login">Sign in</a><a class="btn sm" href="/signup">Create account</a><button class="btn quiet" onclick="openCredits()">Credits — photos and sounds</button><a class="btn quiet" href="/logout">Leave guest mode</a></div>';
   const u=ACCOUNT.user;
   return `<div class="card acctcard" style="margin-bottom:14px">
     <div class="who"><b>${esc8(u.name||'Your account')}</b><small>${esc8(u.email||'')}</small></div>
@@ -16929,6 +16960,102 @@ document.addEventListener('keydown', e=>{ if(e.target && e.target.closest && e.t
 
 try{ renderHome(); }catch(e){}
 window.__presentR3='ready';
+</script>
+<script id="presentGuest">
+(function(){
+  if(!window.PRESENT_GUEST) return;
+  const style=document.createElement('style');
+  style.textContent=
+    '#presentGuestBar{flex:0 0 auto;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:calc(7px + env(safe-area-inset-top)) 12px 7px;background:#FDF7F0;color:#4A3560;border-bottom:1px solid #E6D9CC;font:500 12.5px/1.4 "Nunito Sans",-apple-system,sans-serif;position:relative;z-index:40}'+
+    '#presentGuestBar a{color:#4A3560;font-weight:700;text-decoration:underline;text-underline-offset:2px;padding:3px 2px}'+
+    '#presentGuestBar .pg-create{background:#4A3560;color:#FDF7F0;text-decoration:none;border-radius:999px;padding:5px 12px}'+
+    '@media(min-width:700px){#app.present-guest{grid-template-rows:auto minmax(0,1fr)}#app.present-guest #presentGuestBar{grid-column:1 / -1;grid-row:1}#app.present-guest .screen.on{grid-column:2;grid-row:2}#app.present-guest .tabbar{grid-column:1;grid-row:2}#app.present-guest.nonav .screen.on{grid-column:1}}'+
+    '#presentGuestDialog{border:0;border-radius:26px;padding:28px 24px 20px;width:min(380px,calc(100vw - 32px));box-sizing:border-box;background:#FDF7F0;color:#2E2438;box-shadow:0 18px 50px rgba(74,53,96,.25);text-align:center;font-family:"Nunito Sans",-apple-system,sans-serif}'+
+    '#presentGuestDialog::backdrop{background:rgba(46,36,56,.42)}'+
+    '#presentGuestDialog h2{font-family:"Cormorant Garamond",Georgia,serif;font-size:30px;font-weight:400;color:#4A3560;margin:0 0 10px}'+
+    '#presentGuestDialog p{font-size:15px;line-height:1.55;color:#6B5484;margin:0 0 20px}'+
+    '#presentGuestDialog a,#presentGuestDialog button{display:block;box-sizing:border-box;width:100%;padding:12px;margin-top:8px;border-radius:999px;font:inherit;font-size:15px;font-weight:700;text-decoration:none;cursor:pointer;border:1.5px solid #D9C9E5;background:transparent;color:#4A3560}'+
+    '#presentGuestDialog .pg-primary{background:#4A3560;color:#FDF7F0;border-color:#4A3560}'+
+    '#presentGuestDialog .pg-close{border:0}'+
+    '#presentGuestDialog a:focus-visible,#presentGuestDialog button:focus-visible,#presentGuestBar a:focus-visible{outline:3px solid #A78BC4;outline-offset:2px}';
+  document.head.appendChild(style);
+  const app=document.getElementById('app');
+  app.classList.add('present-guest');
+  const bar=document.createElement('aside');
+  bar.id='presentGuestBar'; bar.setAttribute('aria-label','Guest mode');
+  bar.innerHTML='<span>Guest mode · Nothing is saved</span><a href="/login">Sign in</a><a class="pg-create" href="/signup">Create account</a>';
+  app.insertBefore(bar,app.firstChild);
+
+  const dialog=document.createElement('dialog');
+  dialog.id='presentGuestDialog';
+  dialog.setAttribute('aria-labelledby','presentGuestTitle');
+  dialog.innerHTML='<h2 id="presentGuestTitle">Make this space yours</h2><p id="presentGuestText"></p><a class="pg-primary" href="/signup">Create account</a><a href="/login">Sign in</a><button type="button" class="pg-close">Keep exploring</button>';
+  document.body.appendChild(dialog);
+  dialog.querySelector('button').addEventListener('click',()=>dialog.close());
+  dialog.addEventListener('click',e=>{ if(e.target===dialog){ const r=dialog.getBoundingClientRect(); if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) dialog.close(); } });
+  function prompt(kind){
+    const messages={
+      chat:'Chatting with Present is available when you sign in or create an account. You can keep exploring the calming tools as a guest.',
+      therapy:'Sign in or create an account to use Therapy. You can keep exploring the calming tools as a guest.',
+      save:'Guest mode doesn’t save your entries or settings. Sign in or create an account whenever you’d like to keep them.',
+      account:'Sign in or create an account to use this feature.'
+    };
+    dialog.querySelector('#presentGuestText').textContent=messages[kind]||messages.account;
+    if(!dialog.open) dialog.showModal();
+  }
+  window.presentGuestPrompt=prompt;
+  window.presentGuestGate=function(id){
+    if(['chat','needs','history','makesense'].includes(id)){ prompt('chat'); return true; }
+    if(['therapy','brief','capture'].includes(id)){ prompt('therapy'); return true; }
+    if(['knows','welcome'].includes(id)){ prompt(id==='knows'?'chat':'account'); return true; }
+    return false;
+  };
+  const previousGo=go;
+  go=function(id,isBack){
+    if(window.presentGuestGate(id)) return;
+    return previousGo.apply(this,arguments);
+  };
+
+  function block(names,kind){
+    names.forEach(name=>{
+      // Top-level function declarations and reassigned functions are global bindings.
+      try{
+        if(typeof window[name]==='function') window[name]=function(){ prompt(kind); };
+      }catch(e){}
+    });
+  }
+  block(['startChat','letsTalk','send','retrySend','startChatInMode','startNewChat','startTemporaryChat','r3NewSession','openConversation','emoTalk','learnToChat','ctxTalk','openTalk','micToggle','openModelPanel','attachModel','saveModel'],'chat');
+  block(['ctxTherapy','bringToTherapy','commitBringToTherapy','addTherapyNote','promptTherapyNote','commitTherapyNote','saveLearnForTherapy','togglePatternTherapy','generateBrief','openSavedBrief','exportBrief','shareBriefSheet','saveSession'],'therapy');
+  block(['saveFocus','saveCheckin','saveCheckinRecord','savePrompt','keepAnswer','saveEntry','commitEdit','commitGoal','commitMed','toggleSaveCard','finishGuidedSave','saveGoodDay','saveMantra','toggleEntryAlbum','commitAlbum','saveAlbumEdit','commitPending','commitTracker','commitEditTracker','commitSanctuaryName','commitCompanion','commitTask','commitTaskSheet','commitMemoryEdit','commitNewMemory','commitServerMemory','addMemorySheet','r3SaveNameFrom','r3SaveWhy','r3SaveHowIUse','setSaveChats','importDeviceData'],'save');
+  saveTo=function(where){ if(where==='therapy') return prompt('therapy'); return prompt('save'); };
+  generatePresentReply=async function(){ prompt('chat'); throw new Error('Sign in to chat with Present'); };
+  PresentAI.client=null;
+  PresentAI.configured=function(){ return false; };
+
+  // Catch other explicit Save buttons while preserving the content the guest entered.
+  document.addEventListener('click',function(e){
+    const target=e.target && e.target.closest ? e.target.closest('button,[role="button"],a') : null;
+    if(!target || target.closest('#presentGuestDialog,#presentGuestBar')) return;
+    const label=(target.getAttribute('aria-label')||target.textContent||'').replace(/\s+/g,' ').trim();
+    if(/^(save|keep this|keep entry|save to|save for)\b/i.test(label)){
+      e.preventDefault(); e.stopImmediatePropagation(); prompt('save');
+    }
+  },true);
+
+  const previousToast=toast;
+  toast=function(t){
+    if(typeof t==='string' && /\b(saved|saving|remembered)\b/i.test(t)){
+      return previousToast('This visit is temporary. Nothing is saved in guest mode.');
+    }
+    return previousToast.apply(this,arguments);
+  };
+
+  // Do not restore a previous guest visit from the browser's back/forward cache.
+  window.addEventListener('pageshow',function(e){ if(e.persisted) location.reload(); });
+  closeSanctuary();
+  setNavHidden(false);
+  go('home');
+})();
 </script>
 </body>
 </html>

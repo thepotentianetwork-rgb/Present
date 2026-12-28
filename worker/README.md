@@ -56,6 +56,34 @@ PRESENT_SCRIPT=present-app-preview node worker/set-secret.mjs ANTHROPIC_API_KEY 
 ```
 Deploying `present-app` (the testers' URL) also needs `PRESENT_CONFIRM_PROD=yes`, so it can't happen by accident.
 
+## Guest access and password recovery
+- **Join as a guest** opens the app with a browser-session cookie. Guest activity stays in page memory only.
+  Guests can explore calming tools, Sanctuary, the feelings wheel and sensory activities. Saving, AI chat
+  and Therapy invite them to sign in or create an account. The Worker rejects all guest API requests except
+  `GET /api/me`, and guest visits do not read or write D1.
+- Sign-up accepts an optional phone number, stored for future SMS recovery. SMS sending is not enabled.
+- **Forgot password?** sends a single-use reset link through Resend. Only the SHA-256 hash of the 32-byte
+  token is stored. Links expire after one hour. Resetting a password signs out all existing sessions.
+- Applying `worker/schema.sql` with `worker/d1.mjs` adds the optional phone column to existing databases
+  without changing existing rows. The Worker also applies this additive migration when needed on sign-up,
+  password recovery or account deletion.
+
+Set these on the preview Worker using `worker/set-secret.mjs` (both are preserved by deployments):
+
+| name | kind | notes |
+|---|---|---|
+| `RESEND_API_KEY` | secret | Resend API key allowed to send from the chosen domain |
+| `RESEND_FROM` | secret or plain var | Sender on a verified Resend domain, for example `Present <present@potentianetwork.com>` |
+
+If either is missing, the recovery page explains that email recovery is unavailable and no email is sent.
+Logs contain only generic delivery events, never reset tokens or email addresses.
+
+Run the local checks with Node 24:
+```bash
+node --check worker/worker.js
+node --test worker/guest-reset.test.mjs
+```
+
 ## Promotion to the testers' URL (done Oct 10 2026 with Nando's approval; steps kept for next time)
 1. Merge `present-v2` into the branch the testers' build comes from.
 2. Pick the database. Either reuse `present-data` (it still holds preview test data; run

@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS users (
   pw_salt        TEXT NOT NULL,          -- 16 random bytes, base64url
   pw_iter        INTEGER NOT NULL,
   memory_enabled INTEGER NOT NULL DEFAULT 1,
-  created_at     INTEGER NOT NULL
+  created_at     INTEGER NOT NULL,
+  phone          TEXT                    -- optional; existing databases are migrated by d1.mjs or the Worker
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -62,3 +63,17 @@ CREATE TABLE IF NOT EXISTS memories (
   created_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mem_user ON memories(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash TEXT PRIMARY KEY,           -- SHA-256 of the emailed reset token
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS password_resets_user ON password_resets(user_id);
+
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+  key        TEXT PRIMARY KEY,           -- action + SHA-256 of the IP address
+  count      INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);

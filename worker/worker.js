@@ -12,6 +12,20 @@
 //  * message content is never logged
 
 const COOKIE = 'present_sid';
+const GUEST_COOKIE = 'present_guest';
+const guestCookie = on => on
+  ? GUEST_COOKIE + '=1; Path=/; HttpOnly; Secure; SameSite=Lax'
+  : GUEST_COOKIE + '=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
+const isGuest = user => !!(user && user.guest);
+function guestUser(request) {
+  return readCookie(request, GUEST_COOKIE) === '1'
+    ? { id: 'guest', name: '', email: '', memory_enabled: 0, guest: true } : null;
+}
+function sameOrigin(request) {
+  const origin = request.headers.get('origin');
+  if (origin && origin !== new URL(request.url).origin) return false;
+  return request.headers.get('sec-fetch-site') !== 'cross-site';
+}
 const LEGACY_COOKIE = 'present_session';      // the old shared-password cookie; cleared, never trusted
 const SESSION_DAYS = 30;
 const DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -110,8 +124,11 @@ async function noteFail(ip, what, st) {
 }
 
 // ---------- the sign-in / create-account page ----------
-function authPage({ mode = 'signin', msg = '', status = 200, email = '', name = '' } = {}) {
+function authPage({ mode = 'signin', msg = '', status = 200, email = '', name = '', phone = '', token = '', success = false } = {}) {
   const signup = mode === 'signup';
+  const forgot = mode === 'forgot';
+  const reset = mode === 'reset';
+  const recovery = forgot || reset;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex">
 <meta name="theme-color" content="#F6EDE4"><title>Present</title><style>
@@ -133,22 +150,38 @@ button{width:100%;margin-top:20px;font:inherit;font-weight:700;font-size:16px;pa
 button:hover{background:#3B2A4D}button:focus-visible,a:focus-visible{outline:3px solid #A78BC4;outline-offset:2px}
 .msg{color:#9A3D5C;font-size:14px;margin:14px 0 0;min-height:1em;text-align:center;line-height:1.45}
 .fine{color:#6D6079;font-size:12.5px;line-height:1.6;margin:18px 4px 0;text-align:center}
+.authlink{display:block;text-align:right;margin:10px 4px 0;color:#6B5484;font-size:13.5px;font-weight:700;text-decoration:none}
+.authlink:hover,.fine a:hover{text-decoration:underline}.fine a{color:#6B5484;font-weight:700}
+.guest-divider{border:0;border-top:1px solid #E6D9CC;margin:20px 0 16px}
+.guest-btn{display:block;width:100%;text-align:center;font:inherit;font-weight:700;font-size:16px;padding:14px;border:1.5px solid #D9C9E5;border-radius:999px;background:#F4ECF8;color:#4A3560;cursor:pointer;margin-top:0}
+.guest-btn:hover{background:#EBDFEF}.guest-note{color:#6D6079;font-size:12.5px;line-height:1.5;text-align:center;margin:10px 4px 0}
+.msg.success{color:#3D6650}
 </style></head><body>
-<form class="card" method="post" action="${signup ? '/signup' : '/login'}" autocomplete="on">
-<h1>Present</h1><p class="sub">${signup ? 'Make a private space that\u2019s just yours.' : 'Take a breath. Sign in when you\u2019re ready.'}</p>
-<nav class="tabs" aria-label="Sign in or create an account"><a href="/login" class="${signup ? '' : 'on'}" ${signup ? '' : 'aria-current="page"'}>Sign in</a><a href="/signup" class="${signup ? 'on' : ''}" ${signup ? 'aria-current="page"' : ''}>Create account</a></nav>
+<div class="card">
+<form method="post" action="${signup ? '/signup' : forgot ? '/forgot-password' : reset ? '/reset-password' : '/login'}" autocomplete="on">
+<h1>Present</h1><p class="sub">${forgot ? 'Enter the email you signed up with and we’ll send you a link to choose a new password.' : reset ? 'Choose a new password for your private space.' : signup ? 'Make a private space that’s just yours.' : 'Take a breath. Sign in when you’re ready.'}</p>
+${recovery ? '' : `<nav class="tabs" aria-label="Sign in or create an account"><a href="/login" class="${signup ? '' : 'on'}" ${signup ? '' : 'aria-current="page"'}>Sign in</a><a href="/signup" class="${signup ? 'on' : ''}" ${signup ? 'aria-current="page"' : ''}>Create account</a></nav>`}
 ${signup ? `<label for="name">Your name<small class="hint">However you'd like Present to know you</small></label>
 <input id="name" name="name" autocomplete="given-name" maxlength="60" required value="${esc(name)}">` : ''}
-<label for="email">Email</label>
-<input id="email" name="email" type="email" autocomplete="${signup ? 'email' : 'username'}" maxlength="200" required value="${esc(email)}" ${signup ? '' : 'autofocus'}>
-<label for="pw">Password${signup ? '<small class="hint">At least 8 characters</small>' : ''}</label>
-<input id="pw" name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="${signup ? 8 : 1}" maxlength="200" required>
+${reset ? `<input type="hidden" name="token" value="${esc(token)}">` : `<label for="email">Email</label>
+<input id="email" name="email" type="email" autocomplete="${signup || forgot ? 'email' : 'username'}" maxlength="200" required value="${esc(email)}" ${signup ? '' : 'autofocus'}>`}
+${signup ? `<label for="phone">Phone number <span style="font-weight:400">(optional)</span><small class="hint">For future password resets by text message</small></label>
+<input id="phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="30" value="${esc(phone)}" placeholder="+1 555 123 4567">` : ''}
+${forgot ? '' : `<label for="pw">${reset ? 'New password' : 'Password'}${signup || reset ? '<small class="hint">At least 8 characters</small>' : ''}</label>
+<input id="pw" name="password" type="password" autocomplete="${signup || reset ? 'new-password' : 'current-password'}" minlength="${signup || reset ? 8 : 1}" maxlength="200" required>`}
+${reset ? `<label for="confirm">Confirm new password</label>
+<input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="200" required>` : ''}
+${mode === 'signin' ? '<a class="authlink" href="/forgot-password">Forgot password?</a>' : ''}
 ${signup ? `<label for="invite">Invite code<small class="hint">The Present password you were given for testing</small></label>
 <input id="invite" name="invite" type="password" autocomplete="off" maxlength="200" required>` : ''}
-<button type="submit">${signup ? 'Create my account' : 'Come in'}</button>
-<div class="msg" role="alert">${esc(msg)}</div>
-<p class="fine">${signup ? 'Your conversations, memories and settings are private to your account.' : 'New here? Choose \u201cCreate account\u201d above.'}</p>
-</form></body></html>`;
+<button type="submit">${signup ? 'Create my account' : forgot ? 'Send reset link' : reset ? 'Save new password' : 'Come in'}</button>
+<div class="msg${success ? ' success' : ''}" role="${success ? 'status' : 'alert'}">${esc(msg)}</div>
+<p class="fine">${recovery ? '<a href="/login">Back to sign in</a>' + (reset ? ' · <a href="/forgot-password">Request a new link</a>' : '') : signup ? 'Your conversations, memories and settings are private to your account.' : 'New here? Choose “Create account” above.'}</p>
+</form>
+${recovery ? '' : `<hr class="guest-divider">
+<form method="post" action="/guest"><button class="guest-btn" type="submit">Join as a guest</button></form>
+<p class="guest-note">Explore calming tools at your own pace. Nothing you do as a guest is saved.</p>`}
+</div></body></html>`;
   return new Response(html, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin' } });
 }
 const okEmail = e => /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(e);
@@ -167,7 +200,7 @@ async function handleLogin(request, env) {
     if (st.n) await caches.default.delete(rlKey(ip, 'login'));
     const token = await createSession(env, u.id);
     const h = new Headers({ location: '/', 'cache-control': 'no-store' });
-    h.append('set-cookie', cookie(token, SESSION_DAYS * 86400)); h.append('set-cookie', clearLegacy);
+    h.append('set-cookie', cookie(token, SESSION_DAYS * 86400)); h.append('set-cookie', clearLegacy); h.append('set-cookie', guestCookie(false));
     return new Response(null, { status: 303, headers: h });
   }
   await noteFail(ip, 'login', st);
@@ -183,7 +216,8 @@ async function handleSignup(request, env) {
   const email = String(f.get('email') || '').trim().toLowerCase().slice(0, 200);
   const pw = String(f.get('password') || '').slice(0, 200);
   const invite = String(f.get('invite') || '');
-  const back = (msg, status = 400) => authPage({ mode: 'signup', msg, status, email, name });
+  const phone = String(f.get('phone') || '').trim();
+  const back = (msg, status = 400) => authPage({ mode: 'signup', msg, status, email, name, phone: phone.slice(0, 30) });
   if (!env.PRESENT_PASSWORD || !invite || !(await safeEqual(invite, env.PRESENT_PASSWORD))) {
     await noteFail(ip, 'signup', st);
     return back("That invite code didn't work. It's the Present password you were given.", 401);
@@ -191,16 +225,22 @@ async function handleSignup(request, env) {
   if (!name) return back('Please add a name.');
   if (!okEmail(email)) return back('Please check the email address.');
   if (pw.length < 8) return back('Please use a password of at least 8 characters.');
+  const phoneDigits = phone.replace(/\D/g, '');
+  if (phone && (phone.length > 30 || !/^\+?[0-9\s().-]+$/.test(phone) || phoneDigits.length < 7 || phoneDigits.length > 15)) {
+    return back('Please check the phone number, or leave it blank.');
+  }
+  const normalizedPhone = phone ? (phone.startsWith('+') ? '+' : '') + phoneDigits : null;
+  await ensureAccountSchema(env);
   const exists = await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first();
   if (exists) return back('There is already an account with that email. Try signing in instead.', 409);
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const id = 'u_' + rid(12);
-  await env.DB.prepare('INSERT INTO users (id, email, name, pw_hash, pw_salt, pw_iter, memory_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)')
-    .bind(id, email, name, await pbkdf2(pw, salt, PBKDF2_ITER), b64url(salt), PBKDF2_ITER, now()).run();
+  await env.DB.prepare('INSERT INTO users (id, email, name, pw_hash, pw_salt, pw_iter, memory_enabled, created_at, phone) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)')
+    .bind(id, email, name, await pbkdf2(pw, salt, PBKDF2_ITER), b64url(salt), PBKDF2_ITER, now(), normalizedPhone).run();
   if (st.n) await caches.default.delete(rlKey(ip, 'signup'));
   const token = await createSession(env, id);
   const h = new Headers({ location: '/', 'cache-control': 'no-store' });
-  h.append('set-cookie', cookie(token, SESSION_DAYS * 86400)); h.append('set-cookie', clearLegacy);
+  h.append('set-cookie', cookie(token, SESSION_DAYS * 86400)); h.append('set-cookie', clearLegacy); h.append('set-cookie', guestCookie(false));
   return new Response(null, { status: 303, headers: h });
 }
 
@@ -208,12 +248,174 @@ async function handleLogout(request, env) {
   const token = readCookie(request, COOKIE);
   if (token && env.DB) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
   const h = new Headers({ location: '/login', 'cache-control': 'no-store' });
-  h.append('set-cookie', cookie('', 0)); h.append('set-cookie', clearLegacy);
+  h.append('set-cookie', cookie('', 0)); h.append('set-cookie', clearLegacy); h.append('set-cookie', guestCookie(false));
+  return new Response(null, { status: 303, headers: h });
+}
+
+// ---------- guest access and password recovery ----------
+function guestDenied() {
+  return json({ error: 'Sign in or create an account to use this feature.', code: 'guest_restricted' }, 403);
+}
+
+const schemaReady = new WeakMap();
+async function ensureAccountSchema(env) {
+  let ready = schemaReady.get(env.DB);
+  if (!ready) {
+    ready = (async () => {
+      const { results } = await env.DB.prepare('PRAGMA table_info(users)').all();
+      if (!(results || []).some(c => c.name === 'phone')) {
+        try {
+          await env.DB.prepare('ALTER TABLE users ADD COLUMN phone TEXT').run();
+        } catch (e) {
+          // Another Worker instance may have added the column at the same time.
+          const again = await env.DB.prepare('PRAGMA table_info(users)').all();
+          if (!(again.results || []).some(c => c.name === 'phone')) throw e;
+        }
+      }
+      await env.DB.batch([
+        env.DB.prepare('CREATE TABLE IF NOT EXISTS password_resets (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, used_at INTEGER)'),
+        env.DB.prepare('CREATE INDEX IF NOT EXISTS password_resets_user ON password_resets(user_id)'),
+        env.DB.prepare('CREATE TABLE IF NOT EXISTS auth_rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)')
+      ]);
+    })();
+    schemaReady.set(env.DB, ready);
+    ready.catch(() => { if (schemaReady.get(env.DB) === ready) schemaReady.delete(env.DB); });
+  }
+  return ready;
+}
+
+async function recoveryAllowed(request, env, action, limit) {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const key = action + ':' + await sha256(ip);
+  const t = now();
+  await env.DB.prepare('DELETE FROM auth_rate_limits WHERE expires_at <= ?').bind(t).run();
+  const row = await env.DB.prepare(
+    'INSERT INTO auth_rate_limits (key, count, expires_at) VALUES (?, 1, ?) ON CONFLICT(key) DO UPDATE SET count = count + 1 RETURNING count'
+  ).bind(key, t + FAIL_WINDOW_S * 1000).first();
+  return !!row && row.count <= limit;
+}
+
+const RESET_NEUTRAL = 'If an account exists for that email, you will receive a link to reset your password. Please check your inbox and spam folder.';
+const RESET_INVALID = 'This reset link is invalid or has expired. Please request a new one.';
+
+async function sendPasswordReset(env, email, origin) {
+  try {
+    const u = await env.DB.prepare('SELECT id, email FROM users WHERE email = ?').bind(email).first();
+    if (!u) return;
+    if (!env.RESEND_API_KEY || !env.RESEND_FROM) {
+      console.log(JSON.stringify({ evt: 'password_reset_email_unavailable', reason: 'not_configured' }));
+      return;
+    }
+    const t = now();
+    // Limit emails to one person without revealing whether the account exists.
+    const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND expires_at > ?')
+      .bind(u.id, t + 45 * 60 * 1000).first();
+    if (recent && recent.n >= 3) return;
+    const token = rid(32);
+    const tokenHash = await sha256(token);
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM password_resets WHERE user_id = ? AND expires_at <= ?').bind(u.id, t),
+      env.DB.prepare('INSERT INTO password_resets (token_hash, user_id, expires_at, used_at) VALUES (?, ?, ?, NULL)')
+        .bind(tokenHash, u.id, t + 60 * 60 * 1000)
+    ]);
+    const link = new URL('/reset-password', origin);
+    link.searchParams.set('token', token);
+    let delivered = false;
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + env.RESEND_API_KEY, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          from: env.RESEND_FROM,
+          to: [u.email],
+          subject: 'Reset your Present password',
+          text: 'We received a request to reset your Present password.\n\nChoose a new password: ' + link.toString() +
+            '\n\nThis link expires in one hour and can only be used once. If you did not request this, you can ignore this email.',
+          html: '<div style="font-family:Arial,sans-serif;color:#2E2438;line-height:1.6"><h1 style="color:#4A3560">Present</h1>' +
+            '<p>We received a request to reset your Present password.</p><p><a href="' + esc(link.toString()) +
+            '" style="display:inline-block;background:#4A3560;color:#fff;padding:12px 22px;border-radius:999px;text-decoration:none">Choose a new password</a></p>' +
+            '<p>This link expires in one hour and can only be used once.</p><p>If you did not request this, you can ignore this email.</p></div>'
+        })
+      });
+      delivered = res.ok;
+      if (!res.ok) console.log(JSON.stringify({ evt: 'password_reset_email_failed', status: res.status }));
+    } catch {
+      console.log(JSON.stringify({ evt: 'password_reset_email_failed', reason: 'network' }));
+    }
+    if (!delivered) await env.DB.prepare('DELETE FROM password_resets WHERE token_hash = ?').bind(tokenHash).run();
+  } catch {
+    console.log(JSON.stringify({ evt: 'password_reset_email_failed', reason: 'internal' }));
+  }
+}
+
+async function handleForgot(request, env, ctx) {
+  if (request.method === 'GET') {
+    const unavailable = !env.RESEND_API_KEY || !env.RESEND_FROM;
+    return authPage({ mode: 'forgot', msg: unavailable ? 'Password reset by email is not available yet. Please try again later.' : '' });
+  }
+  await ensureAccountSchema(env);
+  if (!(await recoveryAllowed(request, env, 'forgot', 5))) {
+    return authPage({ mode: 'forgot', msg: 'Too many tries. Please wait a few minutes and try again.', status: 429 });
+  }
+  let f; try { f = await request.formData(); } catch { return authPage({ mode: 'forgot', status: 400 }); }
+  const email = String(f.get('email') || '').trim().toLowerCase();
+  if (email.length > 200 || !okEmail(email)) return authPage({ mode: 'forgot', msg: 'Please check the email address.', status: 400, email: email.slice(0, 200) });
+  const job = sendPasswordReset(env, email, new URL(request.url).origin);
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job);
+  else await job;
+  return authPage({ mode: 'forgot', msg: RESET_NEUTRAL, success: true });
+}
+
+async function validReset(env, token) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  const hash = await sha256(token);
+  return await env.DB.prepare('SELECT token_hash, user_id FROM password_resets WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?')
+    .bind(hash, now()).first();
+}
+
+async function handleReset(request, env) {
+  await ensureAccountSchema(env);
+  const invalid = () => authPage({ mode: 'forgot', msg: RESET_INVALID, status: 400 });
+  if (request.method === 'GET') {
+    const token = new URL(request.url).searchParams.get('token') || '';
+    if (!(await validReset(env, token))) return invalid();
+    return authPage({ mode: 'reset', token });
+  }
+  if (!(await recoveryAllowed(request, env, 'reset', 10))) {
+    return authPage({ mode: 'forgot', msg: 'Too many tries. Please wait a few minutes and try again.', status: 429 });
+  }
+  let f; try { f = await request.formData(); } catch { return invalid(); }
+  const token = String(f.get('token') || '');
+  const row = await validReset(env, token);
+  if (!row) return invalid();
+  const pw = String(f.get('password') || '');
+  const confirm = String(f.get('confirm') || '');
+  if (pw.length < 8 || pw.length > 200) return authPage({ mode: 'reset', token, msg: 'Please use a password between 8 and 200 characters.', status: 400 });
+  if (pw !== confirm) return authPage({ mode: 'reset', token, msg: "Those passwords don't match. Please try again.", status: 400 });
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const saltText = b64url(salt);
+  const hash = await pbkdf2(pw, salt, PBKDF2_ITER);
+  const t = now();
+  // D1 runs a batch as one transaction. The unique new salt ties cleanup to the request that won.
+  const won = 'EXISTS (SELECT 1 FROM users WHERE id = ? AND pw_salt = ?)';
+  const results = await env.DB.batch([
+    env.DB.prepare('UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ? WHERE id = ? AND EXISTS (SELECT 1 FROM password_resets WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?)')
+      .bind(hash, saltText, PBKDF2_ITER, row.user_id, row.token_hash, row.user_id, t),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND ' + won).bind(row.user_id, row.user_id, saltText),
+    env.DB.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL AND ' + won).bind(t, row.user_id, row.user_id, saltText)
+  ]);
+  if (!results[0] || !results[0].meta || !results[0].meta.changes) return invalid();
+  const h = new Headers({ location: '/login?reset=1', 'cache-control': 'no-store', 'referrer-policy': 'same-origin' });
+  h.append('set-cookie', cookie('', 0));
+  h.append('set-cookie', clearLegacy);
+  h.append('set-cookie', guestCookie(false));
   return new Response(null, { status: 303, headers: h });
 }
 
 // ---------- boot data injected into index.html ----------
 async function bootData(env, user) {
+  if (isGuest(user)) return { guest: true, user: { id: 'guest', name: '', email: '' }, memoryOn: false,
+    prefs: { presentOnboarded: '1', presentSanctuary: '{}' } };
   const { results } = await env.DB.prepare('SELECT key, value FROM prefs WHERE user_id = ?').bind(user.id).all();
   const prefs = {}; (results || []).forEach(r => { prefs[r.key] = r.value; });
   return { user: { id: user.id, name: user.name, email: user.email }, memoryOn: !!user.memory_enabled, prefs };
@@ -251,6 +453,7 @@ async function memoryBlock(env, user, useMemory) {
 }
 
 async function handleGenerate(request, env, user) {
+  if (isGuest(user)) return guestDenied();
   if (!env.ANTHROPIC_API_KEY) return json({ error: 'AI not configured' }, 503);
   const len = Number(request.headers.get('content-length') || 0);
   if (len > MAX_BODY_BYTES) return json({ error: 'Request too large' }, 413);
@@ -288,6 +491,7 @@ Never save: passing moods or today's one-off events; anything about self-harm, s
 Write each memory as one short second-person sentence (max 140 characters), e.g. "You prefer to vent first before any advice." Do not repeat anything already saved. At most 2. If nothing qualifies, return {"memories":[]}.`;
 
 async function handleExtract(request, env, user) {
+  if (isGuest(user)) return guestDenied();
   if (!user.memory_enabled) return json({ saved: [], reason: 'memory_off' });
   if (!env.ANTHROPIC_API_KEY) return json({ saved: [], reason: 'ai_off' });
   let body; try { body = await request.json(); } catch { return json({ error: 'Bad request' }, 400); }
@@ -362,6 +566,10 @@ async function api(request, env, user, url) {
   if (m !== 'GET') {
     const origin = request.headers.get('origin');
     if (origin && origin !== url.origin) return json({ error: 'Forbidden' }, 403);
+  }
+  if (isGuest(user)) {
+    if (p === '/api/me' && m === 'GET') return json(await bootData(env, user));
+    return guestDenied();
   }
   try {
     if (p === '/api/me' && m === 'GET') return json(await bootData(env, user));
@@ -488,12 +696,14 @@ async function api(request, env, user, url) {
       const u = await env.DB.prepare('SELECT pw_hash, pw_salt, pw_iter FROM users WHERE id = ?').bind(user.id).first();
       const calc = await pbkdf2(String(body.password || '').slice(0, 200) || 'x', fromB64url(u.pw_salt), u.pw_iter);
       if (!(await safeEqual(calc, u.pw_hash))) return json({ error: "That password didn't match." }, 401);
+      await ensureAccountSchema(env);
       await env.DB.batch([
         env.DB.prepare('DELETE FROM messages WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM conversations WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM memories WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM prefs WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+        env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
       ]);
       return json({ ok: true }, 200, { 'set-cookie': cookie('', 0) });
@@ -506,20 +716,45 @@ async function api(request, env, user, url) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const p = url.pathname;
     if (!env.DB) return new Response('Present is missing its database binding.', { status: 500 });
+    if (['/login', '/signup', '/guest', '/forgot-password', '/reset-password'].includes(p) && request.method === 'POST' && !sameOrigin(request)) {
+      return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } });
+    }
     if (p === '/login' || p === '/signup') {
       if (request.method === 'POST') return p === '/login' ? handleLogin(request, env) : handleSignup(request, env);
       if (await currentUser(request, env)) return Response.redirect(new URL('/', url).toString(), 303);
-      return authPage({ mode: p === '/signup' ? 'signup' : 'signin' });
+      const resetDone = p === '/login' && url.searchParams.get('reset') === '1';
+      return authPage({ mode: p === '/signup' ? 'signup' : 'signin',
+        msg: resetDone ? 'Your password has been updated. Sign in with your new password.' : '', success: resetDone });
+    }
+    if (p === '/guest') {
+      if (request.method !== 'POST') return new Response(null, { status: 303, headers: { location: '/login', 'cache-control': 'no-store' } });
+      const h = new Headers({ location: '/', 'cache-control': 'no-store' });
+      if (!(await currentUser(request, env))) {
+        h.append('set-cookie', guestCookie(true));
+        h.append('set-cookie', cookie('', 0));
+        h.append('set-cookie', clearLegacy);
+      }
+      return new Response(null, { status: 303, headers: h });
+    }
+    if (p === '/forgot-password' || p === '/reset-password') {
+      if (request.method !== 'GET' && request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, POST' } });
+      try {
+        return p === '/forgot-password' ? await handleForgot(request, env, ctx) : await handleReset(request, env);
+      } catch {
+        console.log(JSON.stringify({ evt: 'password_recovery_error' }));
+        return authPage({ mode: p === '/forgot-password' ? 'forgot' : 'reset',
+          msg: 'Something went wrong. Please try again in a moment.', status: 503 });
+      }
     }
     if (p === '/logout') return handleLogout(request, env);
     if (p === '/favicon.ico') return new Response(null, { status: 204, headers: { 'cache-control': 'public, max-age=86400' } });
     // Home-screen install files carry nothing private and are fetched without cookies.
     if (/^\/(manifest\.webmanifest|icon-(180|192|512)\.png)$/.test(p)) return env.ASSETS.fetch(request);
-    const user = await currentUser(request, env);
+    const user = (await currentUser(request, env)) || guestUser(request);
     if (p.startsWith('/api/')) {
       if (!user) return json({ error: 'Not signed in' }, 401);
       if (p === '/api/generate') {
