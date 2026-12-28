@@ -53,6 +53,13 @@ for (const bucket of sess.result.buckets || []) {
 }
 console.log(`assets: ${files.length} files, ${(sess.result.buckets || []).flat().length} uploaded`);
 
+// Preserve the password-reset sender across deployments, whether it was saved as a secret or a variable.
+const existingSettings = await cf('/workers/scripts/' + SCRIPT + '/settings');
+const existingFrom = (existingSettings.result?.bindings || []).find(b => b.name === 'RESEND_FROM');
+const mailBindings = [];
+if (process.env.RESEND_FROM) mailBindings.push({ type: 'plain_text', name: 'RESEND_FROM', text: process.env.RESEND_FROM });
+else if (existingFrom?.type === 'plain_text') mailBindings.push({ type: 'plain_text', name: 'RESEND_FROM', text: existingFrom.text });
+
 const metadata = {
   main_module: 'worker.js',
   compatibility_date: '2026-08-04',
@@ -62,6 +69,7 @@ const metadata = {
     { type: 'd1', name: 'DB', id: D1_ID },
     { type: 'plain_text', name: 'ANTHROPIC_MODEL', text: MODEL },
     { type: 'plain_text', name: 'MEMORY_MODEL', text: MEMORY_MODEL },
+    ...mailBindings,
   ],
   keep_bindings: ['secret_text'],
   observability: { enabled: true },
